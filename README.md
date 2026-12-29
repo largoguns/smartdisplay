@@ -165,6 +165,8 @@ weather:
       longitude: -5.9845
 ```
 
+- Los datos salen de [Open-Meteo](https://open-meteo.com) (sin API key). Por defecto usa el modelo que Open-Meteo considera mejor para la zona (`best_match`). Un solo modelo puede desviarse 2-3 °C algún día respecto a apps como Google o The Weather Channel, que combinan varios con observaciones.
+- `models` (opcional, por ubicación): lista de [modelos de Open-Meteo](https://open-meteo.com/en/docs) a **promediar**: temperatura, sensación, humedad, viento, UV y probabilidad de lluvia son la media de los modelos con dato; el icono, día/noche y las horas de sol salen del primero de la lista. Ejemplo: `models: ["icon_seamless", "ecmwf_ifs025", "gfs_seamless", "ukmo_seamless", "meteofrance_seamless"]`. Cada modelo cuenta en el límite gratuito de Open-Meteo (~10 000 llamadas/día), así que conviene ponerlo solo en la ubicación principal.
 - Coordenadas: clic derecho en Google Maps, o `curl "https://geocoding-api.open-meteo.com/v1/search?name=Sevilla&language=es"`. Basta con las del municipio.
 - La tarjeta principal se adapta al alto disponible: si no cabe todo (p. ej. con Spotify sonando), oculta primero la previsión por horas.
 

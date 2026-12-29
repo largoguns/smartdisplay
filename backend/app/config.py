@@ -65,6 +65,9 @@ class WeatherLocation(_Section):
     name: str
     latitude: float
     longitude: float
+    # Modelos de Open-Meteo a promediar (p. ej. icon_seamless, ecmwf_ifs025...).
+    # Vacío: el modelo que Open-Meteo elige para la zona (best_match).
+    models: list[str] = Field(default_factory=list)
 
 
 class WeatherConfig(_Section):

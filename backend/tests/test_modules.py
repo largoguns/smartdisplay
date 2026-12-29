@@ -16,7 +16,7 @@ from app.modules.nas import parse_filesystems, parse_system_info
 from app.modules.news import parse_feed
 from app.modules.solar import parse_runtime_data
 from app.modules.spotify import PlayerState, parse_player, select_playback
-from app.modules.weather import parse_air_quality, parse_forecast
+from app.modules.weather import blend_models, parse_air_quality, parse_forecast
 from app.schemas.models import AdguardStats, Track
 
 TZ = ZoneInfo("Europe/Madrid")
@@ -143,6 +143,47 @@ def test_weather_parses_open_meteo_payload() -> None:
     assert data.daily[0].uv_index_max == 4.25
     assert data.current.european_aqi == 49
     assert parse_air_quality({}) is None
+
+
+def test_weather_blends_several_models() -> None:
+    models = ["icon_seamless", "gfs_seamless", "ukmo_seamless"]
+    payload = {
+        "current": {"time": "2026-10-06T08:30", "temperature_2m": 19.0, "apparent_temperature": 18.0,
+                    "relative_humidity_2m": 60, "wind_speed_10m": 5.0, "weather_code": 2, "is_day": 1},
+        "minutely_15": {
+            "time": ["2026-10-06T08:15", "2026-10-06T08:30"],
+            "temperature_2m_icon_seamless": [18.0, 19.0],
+            "temperature_2m_gfs_seamless": [20.0, 21.0],
+            "temperature_2m_ukmo_seamless": [None, 20.0],
+            "apparent_temperature_icon_seamless": [None, None],
+            "apparent_temperature_gfs_seamless": [None, None],
+            "apparent_temperature_ukmo_seamless": [None, None],
+        },
+        "daily": {
+            "time": ["2026-10-06"],
+            "temperature_2m_max_icon_seamless": [22.0],
+            "temperature_2m_max_gfs_seamless": [25.0],
+            "temperature_2m_max_ukmo_seamless": [23.0],
+            "precipitation_probability_max_icon_seamless": [10],
+            "precipitation_probability_max_gfs_seamless": [None],
+            "precipitation_probability_max_ukmo_seamless": [None],
+            "weather_code_icon_seamless": [3],
+            "weather_code_gfs_seamless": [61],
+            "weather_code_ukmo_seamless": [61],
+            "sunrise_icon_seamless": ["2026-10-06T08:05"],
+            "sunrise_gfs_seamless": ["2026-10-06T08:05"],
+            "sunrise_ukmo_seamless": ["2026-10-06T08:05"],
+        },
+    }
+    blended = blend_models(payload, models)
+    assert blended["current"]["temperature_2m"] == 20.0  # media del instante actual
+    assert blended["current"]["apparent_temperature"] == 18.0  # sin datos: se queda el de ``current``
+    assert blended["current"]["weather_code"] == 2
+    assert blended["daily"]["temperature_2m_max"] == [23.3]
+    assert blended["daily"]["precipitation_probability_max"] == [10]  # solo los modelos con dato
+    assert blended["daily"]["weather_code"] == [3]  # del primer modelo, no se promedia
+    assert blended["daily"]["sunrise"] == ["2026-10-06T08:05"]
+    assert blended["daily"]["time"] == ["2026-10-06"]
 
 
 def _state(account: str, device: str, playing: bool = True) -> PlayerState:
@@ -292,6 +333,7 @@ def test_weather_config_accepts_multiple_locations() -> None:
         {"locations": [{"name": "Casa", "latitude": 37.5, "longitude": -6.1}, {"name": "Madrid", "latitude": 40.4, "longitude": -3.7}]}
     )
     assert [l.name for l in multi.locations] == ["Casa", "Madrid"]
+    assert multi.locations[0].models == []
 
 
 def test_serves_spa_and_keeps_api_404(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

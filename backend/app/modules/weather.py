@@ -20,7 +20,7 @@ DAILY_DAYS = 5
 
 
 def _opt_int(value: Any) -> int | None:
-    return int(value) if value is not None else None
+    return round(value) if value is not None else None
 
 
 def _opt_float(value: Any) -> float | None:
@@ -31,6 +31,61 @@ def _parse_time(value: str | None, tz: ZoneInfo) -> datetime | None:
     if not value:
         return None
     return datetime.fromisoformat(value).replace(tzinfo=tz)
+
+
+# Variables que no se pueden promediar: se toman del primer modelo de la lista.
+_FIRST_MODEL_VARS = frozenset({"weather_code", "is_day", "sunrise", "sunset"})
+# Variables del "ahora" que se promedian (vía ``minutely_15``, porque Open-Meteo
+# devuelve ``current`` de un solo modelo aunque se pidan varios).
+_CURRENT_VARS = ("temperature_2m", "apparent_temperature", "relative_humidity_2m", "wind_speed_10m")
+
+
+def _blend_section(section: dict[str, Any], models: list[str]) -> dict[str, Any]:
+    """Convierte las series con sufijo de modelo (``temperature_2m_icon_seamless``...)
+    en una sola serie por variable: media de los modelos con dato, o el valor
+    del primer modelo para las variables de ``_FIRST_MODEL_VARS``."""
+    by_var: dict[str, dict[str, list[Any]]] = {}
+    out: dict[str, Any] = {}
+    for key, values in section.items():
+        model = next((m for m in models if key.endswith(f"_{m}")), None)
+        if model is None:
+            out[key] = values  # time, interval...
+        else:
+            by_var.setdefault(key[: -len(model) - 1], {})[model] = values
+
+    for var, per_model in by_var.items():
+        series = [per_model[m] for m in models if m in per_model]
+        blended: list[Any] = []
+        for i in range(max(len(s) for s in series)):
+            values = [s[i] for s in series if i < len(s) and s[i] is not None]
+            if not values:
+                blended.append(None)
+            elif var in _FIRST_MODEL_VARS:
+                blended.append(values[0])
+            else:
+                blended.append(round(sum(values) / len(values), 1))
+        out[var] = blended
+    return out
+
+
+def blend_models(payload: dict[str, Any], models: list[str]) -> dict[str, Any]:
+    """Respuesta multimodelo de Open-Meteo -> mismo formato que con un solo modelo."""
+    result = dict(payload)
+    for section in ("hourly", "daily", "minutely_15"):
+        if section in payload:
+            result[section] = _blend_section(payload[section], models)
+
+    current = dict(payload["current"])
+    minutely = result.get("minutely_15") or {}
+    times = minutely.get("time") or []
+    if current.get("time") in times:
+        i = times.index(current["time"])
+        for var in _CURRENT_VARS:
+            value = (minutely.get(var) or [None] * len(times))[i]
+            if value is not None:
+                current[var] = value
+    result["current"] = current
+    return result
 
 
 def parse_air_quality(payload: dict[str, Any]) -> int | None:
@@ -122,9 +177,18 @@ class WeatherModule(PollingModule[WeatherData]):
             "forecast_days": DAILY_DAYS + 1,  # margen para las 12 h siguientes cerca de medianoche
             "wind_speed_unit": "kmh",
         }
+        models = self.location.models
+        if models:
+            params["models"] = ",".join(models)
+            params["minutely_15"] = ",".join(_CURRENT_VARS)
+            params["past_minutely_15"] = 1
+            params["forecast_minutely_15"] = 2
         forecast, air_quality = await asyncio.gather(self._client.get(API_URL, params=params), self._fetch_air_quality())
         forecast.raise_for_status()
-        return parse_forecast(forecast.json(), self.location.name, air_quality)
+        payload = forecast.json()
+        if models:
+            payload = blend_models(payload, models)
+        return parse_forecast(payload, self.location.name, air_quality)
 
     async def _fetch_air_quality(self) -> int | None:
         """Opcional: si falla, el tiempo se muestra igualmente sin este dato."""
